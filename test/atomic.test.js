@@ -194,3 +194,15 @@ test("settled evidence can prove an intentionally empty cut", () => {
   assert.equal(result.coverage.complete, true);
   assert.deepEqual(result.coverage.coveredWitnessIndexes, [0]);
 });
+
+test("mixed levels keep independent coarsening and witness diagnostics in order", () => {
+  const result = resolve({
+    committed: [tile("b", 3, -1, 0), tile("a", 3, -2, 0), tile("p", 2, 1, 0)],
+    ready: [tile("child", 3, 2, 0), tile("overview", 2, -1, 0)],
+    witnesses: [witness(3, 3, 0), witness(3, -1, 0), witness(3, 2, 0)],
+  });
+  assert.deepEqual(result.transitions.find(t => t.type === "coarsen").removed.map(t => t.id), ["a", "b"]);
+  assert.deepEqual(result.blockedBranches[0].witnessIndexes, [0, 2]);
+  assert.deepEqual(result.blockedBranches[0].uncoveredWitnessIndexes, [0]);
+  assert.deepEqual(result.coverage.coveredWitnessIndexes, [0, 1, 2]);
+});
