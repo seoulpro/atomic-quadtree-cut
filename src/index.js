@@ -135,14 +135,6 @@ const makeAddressIndex = (initialEntries = []) => {
     return null;
   };
 
-  const findDescendants = (address) => {
-    const matches = [];
-    for (const entry of entries.values()) {
-      if (strictAncestor(address, entry.address)) matches.push(entry);
-    }
-    return matches.sort(compareEntries);
-  };
-
   for (const entry of initialEntries) add(entry);
 
   return {
@@ -150,7 +142,6 @@ const makeAddressIndex = (initialEntries = []) => {
     remove,
     get,
     findAncestor,
-    findDescendants,
     values: () => [...entries.values()],
   };
 };
@@ -226,7 +217,7 @@ const canonicalizeEntries = (entries, source) => {
     cut.push(entry);
   }
 
-  return { cut, suppressed };
+  return { cut, suppressed, index };
 };
 
 const validateCrossSourceIds = (committed, ready) => {
@@ -282,7 +273,6 @@ const prepareWitnesses = ({
           level,
           message: error instanceof Error ? error.message : String(error),
         });
-        locations[index].set(level, { valid: false, point: null });
         continue;
       }
 
@@ -291,7 +281,7 @@ const prepareWitnesses = ({
           rawPoint,
           `locateWitness for witness ${index} at level ${level}`
         );
-        locations[index].set(level, { valid: true, point });
+        locations[index].set(level, addressKey({ level, ...point }));
       } catch (error) {
         reliable = false;
         issues.push({
@@ -300,7 +290,6 @@ const prepareWitnesses = ({
           level,
           message: error instanceof Error ? error.message : String(error),
         });
-        locations[index].set(level, { valid: false, point: null });
       }
     }
   }
@@ -316,25 +305,20 @@ const prepareWitnesses = ({
   return { reliable, settled, locations, issues };
 };
 
-const locationInside = (witnessState, witnessIndex, address) => {
-  const record = witnessState.locations[witnessIndex].get(address.level);
-  return Boolean(
-    record?.valid &&
-    record.point.x === address.x &&
-    record.point.y === address.y
-  );
-};
-
-const witnessCoveredBy = (witnessState, witnessIndex, entries) => {
-  if (witnessState.settled[witnessIndex]) return true;
-  return entries.some((entry) => locationInside(witnessState, witnessIndex, entry.address));
+const witnessCoveredBy = (witnessState, index, addresses) => {
+  if (witnessState.settled[index]) return true;
+  for (const address of witnessState.locations[index].values()) {
+    if (addresses.has(address)) return true;
+  }
+  return false;
 };
 
 const summarizeCoverage = (witnessState, witnesses, entries) => {
+  const addresses = new Set(entries.map((entry) => addressKey(entry.address)));
   const coveredWitnessIndexes = [];
   const uncoveredWitnessIndexes = [];
   for (let index = 0; index < witnesses.length; index += 1) {
-    const target = witnessCoveredBy(witnessState, index, entries)
+    const target = witnessCoveredBy(witnessState, index, addresses)
       ? coveredWitnessIndexes
       : uncoveredWitnessIndexes;
     target.push(index);
@@ -434,6 +418,17 @@ export function resolveAtomicQuadtreeCut(options) {
   const effective = makeAddressIndex(keptCommitted);
   const pendingRefinements = new Map();
 
+  // Both cuts are canonical. Each committed tile has at most one ready
+  // ancestor, and the sorted committed cut preserves diagnostic order.
+  const descendantsByParent = new Map();
+  for (const entry of keptCommitted) {
+    const parent = preparedReady.index.findAncestor(entry.address, true);
+    if (!parent) continue;
+    const descendants = descendantsByParent.get(parent) ?? [];
+    descendants.push(entry);
+    descendantsByParent.set(parent, descendants);
+  }
+
   for (const candidate of preparedReady.cut) {
     const equal = effective.get(candidate.address);
     if (equal) {
@@ -452,13 +447,14 @@ export function resolveAtomicQuadtreeCut(options) {
       const pending = pendingRefinements.get(key) ?? {
         parent: ancestor,
         candidates: [],
+        witnessIndexes: [],
       };
       pending.candidates.push(candidate);
       pendingRefinements.set(key, pending);
       continue;
     }
 
-    const descendants = effective.findDescendants(candidate.address);
+    const descendants = descendantsByParent.get(candidate) ?? [];
     if (descendants.length > 0) {
       for (const descendant of descendants) effective.remove(descendant);
       effective.add(candidate);
@@ -477,6 +473,13 @@ export function resolveAtomicQuadtreeCut(options) {
     });
   }
 
+  if (witnessState.reliable) {
+    for (const [index, locations] of witnessState.locations.entries()) {
+      for (const address of locations.values()) {
+        pendingRefinements.get(address)?.witnessIndexes.push(index);
+      }
+    }
+  }
   const blockedBranches = [];
   for (const pending of [...pendingRefinements.values()].sort(
     (left, right) => compareEntries(left.parent, right.parent)
@@ -494,10 +497,7 @@ export function resolveAtomicQuadtreeCut(options) {
       continue;
     }
 
-    const witnessIndexes = [];
-    for (let index = 0; index < (witnesses ?? []).length; index += 1) {
-      if (locationInside(witnessState, index, parent.address)) witnessIndexes.push(index);
-    }
+    const { witnessIndexes } = pending;
     if (witnessIndexes.length === 0) {
       blockedBranches.push({
         parent: toDiagnosticItem(parent),
@@ -509,8 +509,9 @@ export function resolveAtomicQuadtreeCut(options) {
       continue;
     }
 
+    const addresses = new Set(candidates.map((entry) => addressKey(entry.address)));
     const uncoveredWitnessIndexes = witnessIndexes.filter(
-      (index) => !witnessCoveredBy(witnessState, index, candidates)
+      (index) => !witnessCoveredBy(witnessState, index, addresses)
     );
     if (uncoveredWitnessIndexes.length > 0) {
       blockedBranches.push({

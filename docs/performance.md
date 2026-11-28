@@ -22,7 +22,8 @@ the figures as comparative evidence for the recorded environment, not as a
 cross-device latency guarantee. The benchmark excludes loading, network,
 projection, renderer, and caller callback costs.
 
-The resolver checks for a retained ancestor before searching for retained
-descendants. Because a valid cut is an antichain, both relationships cannot be
-present for one candidate. This preserves reconciliation semantics while
-avoiding a full retained-cut scan on the common refinement path.
+The resolver groups committed descendants by their ready ancestor. It indexes
+witness locations by tile address and assigns witness indexes to pending
+branches before testing coverage. Each projection callback still runs once
+per witness and relevant level. Coarsening, refinement, and final coverage
+checks reuse these indexes.
